@@ -14,25 +14,16 @@ local eap_ext_data = Field.new("data.data")
 function is_eap_5g(tvb, pinfo)
 	-- Check if Protocol is EAP-Expanded Type (254)
 	if (eap_type() == nil or eap_type().value ~= 254) then
-		if (eap_type() ~= nil) then
-			print("[DEBUG] EAP Type: " .. eap_type().value)
-		end
 		return false
 	end
 
 	-- Check if Vendor-ID is 3GPP (10415 - IANA SMI Private Enterprise Code Registry)
 	if (eap_vendor_id() == nil or eap_vendor_id().value ~= 10415) then
-		if (eap_vendor_id() ~= nil) then
-			print("[DEBUG] EAP-Ext Vendor ID: " .. eap_vendor_id().value)
-		end
 		return false
 	end
 
 	-- Check if is EAP-5G (3 - Ref. TS 33.402)
 	if (eap_vendor_type() == nil or eap_vendor_type().value ~= 3) then
-		if (eap_vendor_type() ~= nil) then
-			print("[DEBUG] EAP-Ext Vendor Type: " .. eap_vendor_type().value)
-		end
 		return false
 	end
 
@@ -159,7 +150,7 @@ function proto.dissector(tvb, pinfo, tree)
 				n = n + 1
 
 			else
-				print("[DEBUG] Unknown AN-parameter: " .. an_param_type)
+				tree:add_le("Unknown AN-Parameter Type: " .. an_param_type)
 				break
 			end
 		end
@@ -203,7 +194,7 @@ function proto.dissector(tvb, pinfo, tree)
 				n = n + 1
 
 			else
-				print("[DEBUG] Unknown AN-parameter: " .. an_param_type)
+				tree:add_le("Unknown AN-Parameter Type: " .. an_param_type)
 				break
 			end
 		end
@@ -222,7 +213,6 @@ function proto.dissector(tvb, pinfo, tree)
 
 	else
 		tree:add_le("Message-ID: Unknown (" .. message_id .. ")")
-		print("[DEBUG] EAP-5G Message-Id: " .. message_id)
 	end
 end
 

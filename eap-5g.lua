@@ -1,219 +1,340 @@
--- A simple yet useful Wireshark Lua dissector for EAP-5G (Ref. 3GPP TS 24 502)
--- Copyright (C) 2026 Domenico Verde (verde@romars.tech)
+--[[
+	A simple yet useful Wireshark Lua dissector for EAP-5G (Ref. 3GPP TS 24.502 V19.4.0)
+	Copyright (C) 2026 Domenico Verde (verde@romars.tech)
+]]
 
-local proto = Proto("eap-5g", "EAP-5G Protocol")
-local proto_eap = Dissector.get("eap")
-local eap_type = Field.new("eap.type")
-local eap_code = Field.new("eap.code")
-local eap_vendor_id = Field.new("eap.ext.vendor_id")
+local proto = Proto("eap5g", "EAP-5G Protocol (TS 24.502)")
+local F = proto.fields
+local eap_type        = Field.new("eap.type")
+local eap_code        = Field.new("eap.code")
+local eap_vendor_id   = Field.new("eap.ext.vendor_id")
 local eap_vendor_type = Field.new("eap.ext.vendor_type")
-local eap_ext_data = Field.new("data.data")
+local eap_ext_data    = Field.new("data.data")
+local nas_5gs = Dissector.get("nas-5gs")
+
+-- Message-Id, Section 9.3.2.2
+local msg_vals = {
+	[1] = "5G-Start",
+	[2] = "5G-NAS",
+	[3] = "5G-Notification",
+	[4] = "5G-Stop",
+}
+
+-- AN-parameter types in EAP-Response/5G-NAS, Table 9.3.2.2.2-3
+local an_vals = {
+	[0x01] = "GUAMI",
+	[0x02] = "Selected PLMN ID",
+	[0x03] = "Requested NSSAI",
+	[0x04] = "Establishment cause for non-3GPP access",
+	[0x05] = "Selected NID",
+	[0x06] = "UE identity",
+	[0x07] = "Onboarding indication",
+	[0x08] = "GUAMI type",
+}
+
+-- Establishment cause for non-3GPP access IE, Section 9.2.2
+local n3aec_vals = {
+	[0]  = "emergency",
+	[1]  = "highPriorityAccess",
+	[3]  = "mo-Signalling",
+	[4]  = "mo-Data",
+	[8]  = "mps-PriorityAccess",
+	[9]  = "mcs-PriorityAccess",
+	[10] = "mo-SMS",
+	[11] = "mo-VoiceCall",
+	[12] = "mo-VideoCall",
+}
+
+-- UE identity AN-parameter values, Table 9.3.2.2.2-3
+local identity_vals = {
+	[1] = "SUCI",
+	[2] = "5G-GUTI",
+}
+
+-- GUAMI AN-parameter values, Table 9.3.2.2.2-3
+local guami_type_vals = {
+	[1] = "Derived from native 5G-GUTI",
+	[2] = "Derived from 4G-GUTI",
+}
+
+-- Extended-AN-parameter types in EAP-Response/5G-NAS, Table 9.3.2.2.2-5
+local ext_an_vals = {
+	[0x06] = "UE identity",
+}
+
+-- AN-parameter types in EAP-Request/5G-Notification, Table 9.3.2.2.5-3
+local notif_an_vals = {
+	[0x01] = "TNGF IPv4 contact info",
+	[0x02] = "TNGF IPv6 contact info",
+}
 
 
+-- EAP-5G fields
+F.msg_id     = ProtoField.uint8 ("eap5g.message_id", "Message-Id", base.DEC, msg_vals)
+F.spare      = ProtoField.uint8 ("eap5g.spare", "Spare", base.HEX)
+F.an_len     = ProtoField.uint16("eap5g.an_parameters_length", "AN-parameters length")
+F.nas_len    = ProtoField.uint16("eap5g.nas_pdu_length", "NAS-PDU length")
+F.ext_an_len = ProtoField.uint16("eap5g.ext_an_parameters_length", "Extended-AN-parameters length")
+F.extensions = ProtoField.bytes ("eap5g.extensions", "Extensions")
 
-function is_eap_5g(tvb, pinfo)
-	-- Check if Protocol is EAP-Expanded Type (254)
-	if (eap_type() == nil or eap_type().value ~= 254) then
-		return false
+-- AN-parameters: type, length and value
+F.an_type       = ProtoField.uint8 ("eap5g.an_parameter.type", "Type", base.HEX, an_vals)
+F.ext_an_type   = ProtoField.uint8 ("eap5g.ext_an_parameter.type", "Type", base.HEX, ext_an_vals)
+F.notif_an_type = ProtoField.uint8 ("eap5g.notification_an_parameter.type", "Type", base.HEX, notif_an_vals)
+F.param_len     = ProtoField.uint16("eap5g.an_parameter.length", "Length")
+F.param_value   = ProtoField.bytes ("eap5g.an_parameter.value", "Value")
+F.plmn        = ProtoField.string("eap5g.plmn_id", "PLMN ID")
+F.amf_region  = ProtoField.uint8 ("eap5g.guami.amf_region_id", "AMF Region ID")
+F.amf_set     = ProtoField.uint16("eap5g.guami.amf_set_id", "AMF Set ID", base.DEC, nil, 0xFFC0)
+F.amf_pointer = ProtoField.uint8 ("eap5g.guami.amf_pointer", "AMF Pointer", base.DEC, nil, 0x3F)
+F.snssai_len  = ProtoField.uint8 ("eap5g.nssai.snssai_length", "Length of S-NSSAI contents")
+F.sst         = ProtoField.uint8 ("eap5g.nssai.sst", "SST")
+F.sd          = ProtoField.uint24("eap5g.nssai.sd", "SD", base.HEX)
+F.mapped_sst  = ProtoField.uint8 ("eap5g.nssai.mapped_hplmn_sst", "Mapped HPLMN SST")
+F.mapped_sd   = ProtoField.uint24("eap5g.nssai.mapped_hplmn_sd", "Mapped HPLMN SD", base.HEX)
+F.n3aec       = ProtoField.uint8 ("eap5g.n3aec", "N3AEC", base.DEC, n3aec_vals, 0x0F)
+F.nid_mode    = ProtoField.uint8 ("eap5g.nid.assignment_mode", "Assignment mode", base.DEC, nil, 0x0F)
+F.nid         = ProtoField.bytes ("eap5g.nid", "NID")
+F.identity    = ProtoField.uint8 ("eap5g.ue_identity.type", "Type of identity", base.DEC, identity_vals, 0x07)
+F.ue_identity = ProtoField.bytes ("eap5g.ue_identity", "5GS mobile identity")
+F.guami_type  = ProtoField.uint8 ("eap5g.guami_type", "GUAMI type", base.DEC, guami_type_vals)
+F.tngf_ipv4   = ProtoField.ipv4  ("eap5g.tngf_ipv4", "TNGF IPv4 contact info")
+F.tngf_ipv6   = ProtoField.ipv6  ("eap5g.tngf_ipv6", "TNGF IPv6 contact info")
+
+
+local function is_eap_5g()
+	-- Checks if the packet is EAP-Expanded (254), with Vendor-Id 3GPP (10415) and Vendor-Type EAP-5G (3)
+	return eap_type() and eap_type().value == 254
+		and eap_vendor_id() and eap_vendor_id().value == 10415
+		and eap_vendor_type() and eap_vendor_type().value == 3
+		and eap_ext_data()
+end
+
+local function plmn_to_string(r)
+	-- Decodes PLMN ID (MCC, MNC) in BCD format, as in Section 9.2.3
+	local b1, b2, b3 = r:range(0, 1):uint(), r:range(1, 1):uint(), r:range(2, 1):uint()
+	local mcc = string.format("%d%d%d", b1 % 16, math.floor(b1 / 16), b2 % 16)
+	local mnc = string.format("%d%d", b3 % 16, math.floor(b3 / 16))
+	if math.floor(b2 / 16) ~= 0xF then
+		mnc = mnc .. math.floor(b2 / 16)
 	end
+	return mcc .. "-" .. mnc
+end
 
-	-- Check if Vendor-ID is 3GPP (10415 - IANA SMI Private Enterprise Code Registry)
-	if (eap_vendor_id() == nil or eap_vendor_id().value ~= 10415) then
-		return false
+local function add_nssai(tree, r)
+	-- Decodes NSSAI (list of S-NSSAI), as in TS 24.501 Section 9.11.3.37
+	local off, n = 0, 1
+	while off < r:len() do
+		local slen = r:range(off, 1):uint()
+		if off + 1 + slen > r:len() then
+			tree:add(r:range(off), "[Malformed: S-NSSAI exceeds AN-parameter length]")
+			return
+		end
+		local st = tree:add(r:range(off, 1 + slen), "S-NSSAI " .. n)
+		st:add(F.snssai_len, r:range(off, 1))
+		local v = off + 1
+		if slen >= 1 then st:add(F.sst, r:range(v, 1)) end
+		if slen == 2 then st:add(F.mapped_sst, r:range(v + 1, 1)) end
+		if slen >= 4 then st:add(F.sd, r:range(v + 1, 3)) end
+		if slen >= 5 then st:add(F.mapped_sst, r:range(v + 4, 1)) end
+		if slen >= 8 then st:add(F.mapped_sd, r:range(v + 5, 3)) end
+		off = off + 1 + slen
+		n = n + 1
 	end
+end
 
-	-- Check if is EAP-5G (3 - Ref. TS 33.402)
-	if (eap_vendor_type() == nil or eap_vendor_type().value ~= 3) then
-		return false
+local function add_an_parameter_value(tree, ptype, v)
+	-- Decodes AN-parameters values in EAP-Response/5G-NAS, Section 9.3.2.2.2
+	local vlen = v and v:len() or 0
+	if ptype == 0x01 and vlen >= 6 then
+		-- GUAMI, Section 9.2.1
+		tree:add(F.plmn, v:range(0, 3), plmn_to_string(v:range(0, 3)))
+		tree:add(F.amf_region, v:range(3, 1))
+		tree:add(F.amf_set, v:range(4, 2))
+		tree:add(F.amf_pointer, v:range(5, 1))
+	elseif ptype == 0x02 and vlen >= 3 then
+		-- Selected PLMN ID, Section 9.2.3
+		tree:add(F.plmn, v:range(0, 3), plmn_to_string(v:range(0, 3)))
+	elseif ptype == 0x03 and vlen > 0 then
+		-- Requested NSSAI, 3GPP TS 24.501 Section 9.11.3.37
+		add_nssai(tree, v)
+	elseif ptype == 0x04 and vlen >= 1 then
+		-- Establishment cause for non-3GPP access, Section 9.2.2
+		tree:add(F.n3aec, v:range(0, 1))
+	elseif ptype == 0x05 and vlen >= 6 then
+		-- Selected NID, Section 9.2.7
+		tree:add(F.nid_mode, v:range(0, 1))
+		tree:add(F.nid, v)
+	elseif ptype == 0x06 and vlen >= 1 then
+		-- UE identity, 3GPP TS 24.501 Section 9.11.3.4
+		tree:add(F.identity, v:range(0, 1))
+		tree:add(F.ue_identity, v)
+	elseif ptype == 0x08 and vlen >= 1 then
+		-- GUAMI type, Section 9.3.2.2.2
+		tree:add(F.guami_type, v:range(0, 1))
+	elseif vlen > 0 then
+		-- All other values are spare
+		tree:add(F.param_value, v):append_text(" [Unknown type or unexpected length]")
 	end
+end
 
-	return true
+local function add_an_parameters(tree, r, kind)
+	-- Decodes the list of AN-parameters: type (1 octet), length (1 or 2 octets), value
+	local type_field = (kind == "ext" and F.ext_an_type) or (kind == "notif" and F.notif_an_type) or F.an_type
+	local type_vals  = (kind == "ext" and ext_an_vals) or (kind == "notif" and notif_an_vals) or an_vals
+	local len_size   = (kind == "ext") and 2 or 1
+	local off = 0
+	while off < r:len() do
+		if off + 1 + len_size > r:len() then
+			tree:add(r:range(off), "[Malformed: truncated AN-parameter]")
+			return
+		end
+		local ptype = r:range(off, 1):uint()
+		local plen  = r:range(off + 1, len_size):uint()
+		if off + 1 + len_size + plen > r:len() then
+			tree:add(r:range(off), "[Malformed: AN-parameter length exceeds AN-parameters field]")
+			return
+		end
+
+		local name = type_vals[ptype] or "Spare (Unknown)"
+		local pt = tree:add(r:range(off, 1 + len_size + plen), "AN-parameter: " .. name)
+		pt:add(type_field, r:range(off, 1))
+		pt:add(F.param_len, r:range(off + 1, len_size))
+
+		local v = plen > 0 and r:range(off + 1 + len_size, plen) or nil
+		if kind == "notif" then
+			-- AN-parameters in EAP-Request/5G-Notification
+			if ptype == 0x01 and plen == 4 then
+				pt:add(F.tngf_ipv4, v)
+			elseif ptype == 0x02 and plen == 16 then
+				pt:add(F.tngf_ipv6, v)
+			elseif v then
+				pt:add(F.param_value, v):append_text(" [Unknown type or unexpected length]")
+			end
+		elseif kind == "ext" then
+			-- Extended-AN-parameter in EAP-Response/5G-NAS
+			if ptype == 0x06 and v then
+				pt:add(F.identity, v:range(0, 1))
+				pt:add(F.ue_identity, v)
+			elseif v then
+				pt:add(F.param_value, v):append_text(" [Unknown type]")
+			end
+		else
+			-- AN-parameters in EAP-Response/5G-NAS
+			add_an_parameter_value(pt, ptype, v)
+		end
+		off = off + 1 + len_size + plen
+	end
+end
+
+local function add_length_field(tree, r, off, len_field, field_name)
+	-- Reads a 2-octet length followed by the field it refers to: NAS-PDU, AN-parameters, Extended-AN-parameters
+	-- Returns the range of the field and the new offset; nil if malformed.
+	if off + 2 > r:len() then
+		tree:add(off < r:len() and r:range(off) or r, "[Malformed: " .. field_name .. " length missing]")
+		return nil, nil
+	end
+	tree:add(len_field, r:range(off, 2))
+	local flen = r:range(off, 2):uint()
+	if off + 2 + flen > r:len() then
+		tree:add(r:range(off), "[Malformed: " .. field_name .. " exceeds message length]")
+		return nil, nil
+	end
+	local field = flen > 0 and r:range(off + 2, flen) or nil
+	return field, off + 2 + flen
+end
+
+local function add_extensions(tree, r, off)
+	-- Decodes the Extensions field (Optional)
+	if off and off < r:len() then
+		tree:add(F.extensions, r:range(off))
+	end
 end
 
 
-
 function proto.dissector(tvb, pinfo, tree)
-	-- Check if Packet contains EAP-5G Payload
-	if not is_eap_5g(tvb, pinfo) then
-		return nil
+	-- Checks if the packet is EAP-5G
+	if not is_eap_5g() then
+		return
+	end
+	
+	pinfo.cols.protocol = "EAP-5G"
+	local code = eap_code().value
+	local dir  = (code == 1 and "Request") or (code == 2 and "Response") or "Code " .. code
+	local r    = eap_ext_data().range
+	local st   = tree:add(proto, r)
+
+	-- EAP-5G contains Message-Id (1 octet) and Spare (1 octet)
+	if r:len() < 2 then
+		st:add(r, "[Malformed: Message-Id or Spare missing]")
+		pinfo.cols.info = "EAP-5G Message [Malformed]"
+		return
 	end
 
-	-- Start dissection of EAP-5G Packet (updated to TS 24.502 V17.7.0)
-	tree = tree:add(proto, tvb)
-	pinfo.cols.protocol = proto.name
+	local msg_id = r:range(0, 1):uint()
+	st:add(F.msg_id, r:range(0, 1))
+	st:add(F.spare, r:range(1, 1))
+	pinfo.cols.info = "EAP-" .. dir .. "/" .. (msg_vals[msg_id] or "Unknown (" .. msg_id .. ")")
 
-	-- Vendor-ID and  Vendor-Type
-	tree:add_le("Vendor-ID: 3GPP (10415)")
-	tree:add_le("Vendor-Type: EAP-5G (3)")
+	-- Sanity check: 5G-Start is only defined as EAP-Request, 5G-Stop only as EAP-Response
+	local expected = { [1] = 1, [4] = 2 }
+	if expected[msg_id] and expected[msg_id] ~= code then
+		st:add(r:range(0, 1), "[Unexpected: " .. msg_vals[msg_id] .. " is not defined as EAP-" .. dir .. "]")
+	end
 
-	-- EAP-5G Message-ID and Spare
-	local message_id =  eap_ext_data().range:range(0,1):uint() 	-- Message-Id Field (1 Byte)
-	local spare =  eap_ext_data().range:range(1,1):uint()		-- Spare Field (1 Byte)
+	local off = 2
+	if msg_id == 2 and code == 2 then
+		-- EAP-Response/5G-NAS (9.3.2.2.2): AN-parameters, NAS-PDU, Extended-AN-parameters
+		local an
+		an, off = add_length_field(st, r, off, F.an_len, "AN-parameters")
+		if an then
+			add_an_parameters(st:add(an, "AN-parameters"), an, "an")
+		end
 
-	if (message_id == 1 and eap_code().value == 1) then
-		-- EAP-Request 5G-Start
-		pinfo.cols.info = "EAP-5G Request, 5G-Start"
-		tree:add_le("Message-ID: 5G-Start (1)")
-		tree:add_le("Spare: " .. spare)
+		local nas
+		if off then
+			nas, off = add_length_field(st, r, off, F.nas_len, "NAS-PDU")
+		end
 
-	elseif (message_id == 2 and eap_code().value == 1) then
-		-- EAP-Request 5G-NAS
-		pinfo.cols.info = "EAP-5G Request, 5G-Start"
-		tree:add_le("Message-ID: 5G-NAS (2)")
-		tree:add_le("Spare: " .. spare)
-		tree:add_le("NAS-PDU Length: " .. eap_ext_data().range:range(2,2):uint())
-		Dissector.get("nas-5gs"):call(eap_ext_data().range:range(4):tvb(), pinfo, tree)
-
-	elseif (message_id == 2 and eap_code().value == 2) then
-		-- EAP-Response 5G-NAS
-		pinfo.cols.info = "EAP-5G Response, NAS-5GS"
-		tree:add_le("Message-ID: 5G-NAS (2)")
-		tree:add_le("Spare: " .. spare)
-		local an_length = eap_ext_data().range:range(2,2):uint()
-		tree:add_le("AN-parameters Length: " .. an_length)
-
-		-- AN Parameters
-		local i = 0		-- sum of an_length
-		local n = 1		-- number of an_params
-		while i < an_length do
-			local an_param_type = eap_ext_data().range:range(4+i,1):uint()
-			local an_param_len = eap_ext_data().range:range(5+i,1):uint()
-			if (an_param_type == 1) then
-				-- Globally Unique AMF ID (GUAMI)
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("Type: GUAMI (1)")
-				subtree:add_le("Length: " .. an_param_len)
-				-- Value Part
-				subtree:add_le("PLMN ID: " .. tostring(eap_ext_data().range:range(6+i,3)))
-				subtree:add_le("AMF Full ID: " .. tostring(eap_ext_data().range:range(9+i,3)))
-				i = i + an_param_len + 2
-				n = n + 1
-
-			elseif (an_param_type == 2) then
-				-- Selected PLMN ID
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("Type: selected PLMN ID (2)")
-				subtree:add_le("Length: " .. an_param_len)
-				-- Value Part
-				subtree:add_le("Value: " .. tostring(eap_ext_data().range:range(6+i,3)))
-				i = i + an_param_len + 2 	-- Length of selected PLMN ID is 5 octects
-				n = n + 1
-
-			elseif (an_param_type == 3) then
-				-- Requested NSSAI
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("Type: requested NSSAI (3)")
-				subtree:add_le("Length: " .. an_param_len)
-				-- Value Part
-				subtree:add_le("SST: " .. tostring(eap_ext_data().range:range(7+i,1)))
-				subtree:add_le("SD: " .. tostring(eap_ext_data().range:range(8+i,3)))
-				i = i + an_param_len + 2
-				n = n + 1
-
-			elseif (an_param_type == 4) then
-				-- Establishment Cause for Non-3GPP Access
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("Type: establishment cause for non-3GPP access (4)")
-				subtree:add_le("Length: " .. an_param_len)
-				-- Value Part
-				local value = eap_ext_data().range:range(6+i,1):bitfield(4, 4)
-				if value == 0 then
-					subtree:add_le("N3AEC: emergency (0)")
-				elseif value == 1 then
-					subtree:add_le("N3AEC: highPriorityAccess (1)")
-				elseif value == 3 then
-					subtree:add_le("N3AEC: mo-Signalling (3)")
-				elseif value == 4 then
-					subtree:add_le("N3AEC: mo-Data (4)")
-				elseif value == 8 then
-					subtree:add_le("N3AEC: mps-PriorityAccess (8)")
-				elseif value == 9 then
-					subtree:add_le("N3AEC: mcs-PriorityAccess (9)")
-				end
-				i = i + an_param_len + 2
-				n = n + 1
-
-			elseif (an_param_type == 5) then
-				-- Selected NID
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("AN-Parameter Type: selected NID (5)")
-				subtree:add_le("Length: " .. an_param_len)
-				i = i + an_param_len + 2
-				n = n + 1
-
-			elseif (an_param_type == 6) then
-				-- UE Identity
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("AN-Parameter Type: UE Identity (6)")
-				subtree:add_le("Length: " .. an_param_len)
-				i = i + an_param_len + 2
-				n = n + 1
-
-			else
-				tree:add_le("Unknown AN-Parameter Type: " .. an_param_type)
-				break
+		if off and off + 2 <= r:len() then
+			local ext
+			ext, off = add_length_field(st, r, off, F.ext_an_len, "Extended-AN-parameters")
+			if ext then
+				add_an_parameters(st:add(ext, "Extended-AN-parameters"), ext, "ext")
 			end
 		end
 
-		-- 5G NAS PDU
-		tree:add_le("NAS-PDU Length: " .. eap_ext_data().range:range(4+an_length,2):uint())
-		Dissector.get("nas-5gs"):call(eap_ext_data().range:range(4+an_length+2):tvb(), pinfo, tree)
-
-	elseif (message_id == 3 and eap_code().value == 1) then
-		-- EAP-Request 5G-Notification
-		pinfo.cols.info = "EAP-5G Request, 5G-Notification"
-		tree:add_le("Message-ID: 5G-Notification (3)")
-		tree:add_le("Spare: " .. spare)
-		local an_length = eap_ext_data().range:range(2,2):uint()
-		tree:add_le("AN-Parameters Length: " .. an_length)
-
-		-- AN Parameters
-		local i = 0		-- sum of an_length
-		local n = 1		-- number of an_params
-		while i < an_length do
-			local an_param_type = eap_ext_data().range:range(4+i,1):uint()
-			local an_param_len = eap_ext_data().range:range(5+i,1):uint()
-			if (an_param_type == 1) then
-				-- TNGF IPv4 Contact Info
-				local subtree = tree:add(proto, tvb(), "AN Parameter " .. n)
-				subtree:add_le("AN-Parameter Type: TNGF IPv4 Contact Info (1)")
-				subtree:add_le("AN-Parameter Length: " .. an_param_len)
-				-- Value Part
-				subtree:add_le("AN-Parameter Value: " .. tostring(eap_ext_data().range:range(6+i,4):ipv4()))
-				i = i + an_param_len + 2
-				n = n + 1
-
-			elseif (an_param_type == 2) then
-				-- TNGF IPv6 Contact Info
-				local subtree = tree:add(proto, tvb(), "AN Parameter" .. n)
-				subtree:add_le("AN-Parameter Type: TNGF IPv6 Contact Info (2)")
-				subtree:add_le("AN-Parameter Length: " .. an_param_len)
-				-- Value Part
-				subtree:add_le("AN-Parameter Value: " .. tostring(eap_ext_data().range:range(6+i,16):ipv6()))
-				i = i + an_param_len + 2
-				n = n + 1
-
-			else
-				tree:add_le("Unknown AN-Parameter Type: " .. an_param_type)
-				break
-			end
+		if nas and nas_5gs then
+			pcall(nas_5gs.call, nas_5gs, nas:tvb(), pinfo, tree)
 		end
 
-	elseif (message_id == 3 and eap_code().value == 2) then
-		-- EAP-Response 5G-Notification
-		pinfo.cols.info = "EAP-5G Response, 5G-Notification"
-		tree:add_le("Message-ID: 5G-Notification (3)")
-		tree:add_le("Spare: " .. spare)
+	elseif msg_id == 2 and code == 1 then
+		-- EAP-Request/5G-NAS (9.3.2.2.3): NAS-PDU
+		local nas
+		nas, off = add_length_field(st, r, off, F.nas_len, "NAS-PDU")
+		if nas and nas_5gs then
+			pcall(nas_5gs.call, nas_5gs, nas:tvb(), pinfo, tree)
+		end
 
-	elseif (message_id == 4 and eap_code().value == 1) then
-		-- EAP-Request 5G-Stop
-		pinfo.cols.info = "EAP-5G Request, 5G-Stop"
-		tree:add_le("Message-ID: 5G-Stop (4)")
-		tree:add_le("Spare: " .. spare)
+	elseif msg_id == 3 and code == 1 then
+		-- EAP-Request/5G-Notification (9.3.2.2.5): AN-parameters
+		local an
+		an, off = add_length_field(st, r, off, F.an_len, "AN-parameters")
+		if an then
+			add_an_parameters(st:add(an, "AN-parameters"), an, "notif")
+		end
 
+	elseif msg_id == 1 or msg_id == 4 or msg_id == 3 then
+		-- 5G-Start (9.3.2.2.1), 5G-Stop (9.3.2.2.4), EAP-Response/5G-Notification (9.3.2.2.6)
+		
 	else
-		tree:add_le("Message-ID: Unknown (" .. message_id .. ")")
+		-- Unknown Message-Id (not decoded)
+		st:add(r:range(0, 1), "[Unknown Message-Id: message not decoded]")
+		off = nil
 	end
+	
+	-- Include Extensions (Optional)
+	add_extensions(st, r, off)
 end
 
 register_postdissector(proto)

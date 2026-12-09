@@ -1,0 +1,8 @@
+Initiator's SPI (SPIi):  000000000006f708
+Responder's SPI (SPIr):  0188e2410708aaf5
+Encryption algorithm:    AES-CBC-256 [RFC3602]
+SK_ei:                   b37d9049d5dd52c254b2e05e7c9eb78996f3d0fbaa83b6884959dc0911630ce6
+SK_er:                   d4c7756565669e8a4edbe6b32d063f7e5a1be4702b13114140fae37eb4490cb8
+Integrity algorithm:     HMAC_SHA1_96 [RFC2404]
+SK_ai:                   425cce9a2c5d9557eeb8be6dab2377d5e195ec15
+SK_ar:                   1e6f1150db8464684256f858589856d5ff09fd51

@@ -1,6 +1,6 @@
 # EAP-5G LUA Dissector
 
-A simple yet useful Wireshark Lua dissector for the EAP-5G protocol (Ref. 3GPP TS 24.502 V17.7.0).
+A simple yet useful Wireshark Lua dissector for the EAP-5G protocol (Ref. 3GPP TS 24.502 V19.4.0).
 
 ## Overview
 
@@ -14,13 +14,15 @@ EAP-5G, defined in [3GPP TS 24.502](https://portal.3gpp.org/desktopmodules/Speci
   - 5G-NAS (Request and Response);
   - 5G-Notification (Request and Response);
   - 5G-Stop.
-- Decodes the following AN-Parameters:
+- Decodes the following AN-Parameters and Extended-AN-Parameters:
   - Globally Unique AMF ID (GUAMI);
   - Selected PLMN ID;
   - Requested NSSAI (SST/SD);
   - Establishment Cause for Non-3GPP Access;
   - Selected NID;
   - UE Identity;
+  - Onboarding Indication;
+  - GUAMI Type;
   - TNGF IPv4/IPv6 Contact Info.
 - Invokes Wireshark's `nas-5gs` dissector to decode the encapsulated 5G NAS-PDU.
 
@@ -41,7 +43,29 @@ EAP-5G, defined in [3GPP TS 24.502](https://portal.3gpp.org/desktopmodules/Speci
 
 ## Usage
 
-Just open a capture containing EAP-5G traffic (e.g., from a 5G non-3GPP access registration procedure): the dissector runs automatically as a postdissector.
+Just open a capture containing EAP-5G traffic (e.g., from [captures folder](captures)): the dissector runs automatically.
+
+Note: For untrusted non-3GPP access (UE–N3IWF, NWu interface), EAP-5G is carried in encrypted IKEv2 messages: to decode it, add the IKE SA keys to the IKEv2 Decryption Table (*Edit > Preferences > Protocols > ISAKMP*).
+
+### Display filters
+
+All decoded fields are filterable, for example:
+
+| Filter | Meaning |
+|---|---|
+| `eap5g` | All EAP-5G messages |
+| `eap5g.message_id == 2` | 5G-NAS messages |
+| `eap5g.message_id == 4` | 5G-Stop messages |
+| `eap5g.an_parameter.type == 0x07` | Messages with the onboarding indication |
+| `eap5g.plmn_id == "222-01"` | Messages with a given PLMN ID (GUAMI or selected PLMN ID) |
+| `eap5g.guami.amf_region_id == 2` | Messages with a given AMF Region ID |
+| `eap5g.guami_type == 2` | GUAMI derived from a 4G-GUTI |
+| `eap5g.nssai.sst == 1` | Requested NSSAI containing SST 1 (eMBB) |
+| `eap5g.nssai.sd == 0x000001` | Requested NSSAI containing a given SD |
+| `eap5g.n3aec == 0` | Emergency registrations over non-3GPP access |
+| `eap5g.ue_identity.type == 1` | UE identity provided as SUCI |
+| `eap5g.tngf_ipv4 == 192.168.0.1` | 5G-Notification with a given TNGF IPv4 contact info |
+| `eap5g.ext_an_parameter.type` | Messages with Extended-AN-parameters |
 
 ## License
 
